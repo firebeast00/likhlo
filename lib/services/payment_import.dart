@@ -90,6 +90,7 @@ class PaymentImport {
     required int paisa,
     required List<Map<String, dynamic>> items,
   }) => _serial(() async {
+    if (!Hive.isBoxOpen('preferences') || !Hive.isBoxOpen('expenses')) return false;
     final refs = RegExp(r'\bTID\s*:\s*(\d{5,20})\b', caseSensitive:false)
         .allMatches(text).map((m) => m[1]!).toSet();
     if (refs.length != 1) return false;
