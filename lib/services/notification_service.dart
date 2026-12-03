@@ -19,10 +19,12 @@ const _notificationEntryPortName = 'likhlo_notification_entry_port_v1';
 
 /// Hive boxes have a single owner across the UI and notification isolates.
 class LedgerStorageLease {
-  static const _name = 'likhlo_ledger_storage_owner';
+  static const _name = 'likhlo_background_ledger_storage_owner';
   final ReceivePort _port;
 
   LedgerStorageLease._(this._port);
+
+  static bool get heldByBackground => IsolateNameServer.lookupPortByName(_name) != null;
 
   static LedgerStorageLease? tryAcquire() {
     final port = ReceivePort();
@@ -98,7 +100,12 @@ void notificationTapBackground(NotificationResponse response) async {
   for (var attempt = 0; attempt < 100; attempt++) {
     if (IsolateNameServer.lookupPortByName(_notificationEntryPortName) != null) break;
     lease = LedgerStorageLease.tryAcquire();
-    if (lease != null) break;
+    if (lease != null) {
+      if (IsolateNameServer.lookupPortByName(_notificationEntryPortName) == null) break;
+      lease.release();
+      lease = null;
+      break;
+    }
     await Future<void>.delayed(const Duration(milliseconds: 100));
   }
   if (lease == null) {

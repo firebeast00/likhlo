@@ -38,15 +38,12 @@ void main() async {
 
   final storageReady = Completer<bool>();
   NotificationService().startBackgroundEntryBridge(storageReady: storageReady.future);
-  LedgerStorageLease? lease;
   Object? storageError;
   try {
-    for (var attempt = 0; attempt < 150; attempt++) {
-      lease = LedgerStorageLease.tryAcquire();
-      if (lease != null) break;
+    for (var attempt = 0; attempt < 150 && LedgerStorageLease.heldByBackground; attempt++) {
       await Future<void>.delayed(const Duration(milliseconds: 100));
     }
-    if (lease == null) throw StateError('The ledger is busy.');
+    if (LedgerStorageLease.heldByBackground) throw StateError('The ledger is busy.');
     await Hive.initFlutter().timeout(const Duration(seconds: 20));
 
     // Register Adapters
@@ -103,9 +100,6 @@ void main() async {
       });
       unawaited(drain());
     }
-  } else if (lease != null) {
-    await Hive.close();
-    lease.release();
   }
   storageReady.complete(storageError == null);
 
