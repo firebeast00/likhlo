@@ -10,6 +10,7 @@ import '../providers/wallet_provider.dart';
 import '../services/ocr_scanner_service.dart';
 import '../services/transaction_executor.dart';
 import '../services/payment_import.dart';
+import 'package:hive/hive.dart';
 
 enum _ReceiptSaveMode { items, total }
 
@@ -708,24 +709,40 @@ class _ReceiptReviewScreenState extends ConsumerState<ReceiptReviewScreen> {
       }
     }
 
-    setState(() => _saving = true);
-    try {
-      if (_receipt.isDigitalPayment && _receipt.total > 0 &&
-          (totalDeduction * 100).round() == (_receipt.total * 100).round() &&
-          await PaymentImport.attachReceipt(text: _receipt.rawText,
-            walletId: selectedWallet.id, paisa: (totalDeduction * 100).round(),
-            items: [for (final item in entries) {'title': item.title, 'amount': item.amount}])) {
-        if (mounted) Navigator.of(context).pop(true);
-        return;
-      }
-      if (!mounted) return;
-      if (totalDeduction > currentBalance) {
-        _showError(
-          'Insufficient balance in ${selectedWallet.name}. Need Rs. ${totalDeduction.toStringAsFixed(0)}, but you only have Rs. ${currentBalance.toStringAsFixed(0)}.',
+    if (_receipt.isDigitalPayment && Hive.isBoxOpen('preferences') &&
+        PaymentImport.records.any((row) => row['ledgerId'] != null) &&
+        _receipt.total > 0 &&
+        (totalDeduction * 100).round() == (_receipt.total * 100).round()) {
+      setState(() => _saving = true);
+      try {
+        final attached = await PaymentImport.attachReceipt(
+          text: _receipt.rawText,
+          walletId: selectedWallet.id,
+          paisa: (totalDeduction * 100).round(),
+          items: [for (final entry in entries) {'title': entry.title, 'amount': entry.amount}],
         );
+        if (!mounted) return;
+        if (attached) {
+          Navigator.of(context).pop(true);
+          return;
+        }
+      } catch (_) {
+        _showError('Could not check the matching payment. Try again.');
         return;
+      } finally {
+        if (mounted) setState(() => _saving = false);
       }
+    }
+    if (totalDeduction > currentBalance) {
+      _showError(
+        'Insufficient balance in ${selectedWallet.name}. Need Rs. ${totalDeduction.toStringAsFixed(0)}, but you only have Rs. ${currentBalance.toStringAsFixed(0)}.',
+      );
+      return;
+    }
 
+    setState(() => _saving = true);
+
+    try {
       final executor = ref.read(transactionExecutorProvider);
       TransactionResult result;
 
