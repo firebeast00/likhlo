@@ -103,6 +103,11 @@ class _PaymentImportState extends ConsumerState<PaymentImportScreen> with Widget
             return Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(
               crossAxisAlignment:CrossAxisAlignment.start,children:[
               Text('${a.provider} · ${a.title} · Rs ${(a.paisa/100).toStringAsFixed(2)}'),
+              if(row['receiptAttached']==true) ...[
+                Text(t('Receipt attached','Receipt laga di gayi')),
+                for(final item in (row['receiptItems'] as List? ?? const []))
+                  Text("${item['title']} · Rs ${item['amount']}"),
+              ],
               if(terms.isNotEmpty) Text(terms.join(' · ')),
               if(row['conflict']==true) Text(t('Conflicting reference. Check the original messages.','Reference mein farq hai. Asal paigham dekhein.'))
               else if(done) Text(row['ledgerId']==null ? t('Dismissed','Hata diya') : t('Recorded','Darj hai'))

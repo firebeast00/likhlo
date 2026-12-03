@@ -9,6 +9,7 @@ import '../providers/category_provider.dart';
 import '../providers/wallet_provider.dart';
 import '../services/ocr_scanner_service.dart';
 import '../services/transaction_executor.dart';
+import '../services/payment_import.dart';
 
 enum _ReceiptSaveMode { items, total }
 
@@ -707,16 +708,24 @@ class _ReceiptReviewScreenState extends ConsumerState<ReceiptReviewScreen> {
       }
     }
 
-    if (totalDeduction > currentBalance) {
-      _showError(
-        'Insufficient balance in ${selectedWallet.name}. Need Rs. ${totalDeduction.toStringAsFixed(0)}, but you only have Rs. ${currentBalance.toStringAsFixed(0)}.',
-      );
-      return;
-    }
-
     setState(() => _saving = true);
-
     try {
+      if (_receipt.isDigitalPayment && _receipt.total > 0 &&
+          (totalDeduction * 100).round() == (_receipt.total * 100).round() &&
+          await PaymentImport.attachReceipt(text: _receipt.rawText,
+            walletId: selectedWallet.id, paisa: (totalDeduction * 100).round(),
+            items: [for (final item in entries) {'title': item.title, 'amount': item.amount}])) {
+        if (mounted) Navigator.of(context).pop(true);
+        return;
+      }
+      if (!mounted) return;
+      if (totalDeduction > currentBalance) {
+        _showError(
+          'Insufficient balance in ${selectedWallet.name}. Need Rs. ${totalDeduction.toStringAsFixed(0)}, but you only have Rs. ${currentBalance.toStringAsFixed(0)}.',
+        );
+        return;
+      }
+
       final executor = ref.read(transactionExecutorProvider);
       TransactionResult result;
 

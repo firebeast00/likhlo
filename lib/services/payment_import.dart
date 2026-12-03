@@ -82,6 +82,28 @@ class PaymentImport {
   static String? wallet(PaymentAlert a) => box.get(walletKey(a)) as String?;
   static String idFor(String key) => const Uuid().v5(Uuid.NAMESPACE_URL,'likhlo/payment/$key');
 
+  /// Attach reviewed receipt details only with an exact provider reference,
+  /// mapped wallet and amount. Never infer identity from the total alone.
+  static Future<bool> attachReceipt({
+    required String text,
+    required String walletId,
+    required int paisa,
+    required List<Map<String, dynamic>> items,
+  }) => _serial(() async {
+    final refs = RegExp(r'\bTID\s*:\s*(\d{5,20})\b', caseSensitive:false)
+        .allMatches(text).map((m) => m[1]!).toSet();
+    if (refs.length != 1) return false;
+    final key = '${prefix}JazzCash/${refs.single}';
+    final row = box.get(key) as Map?;
+    if (row == null || row['kind'] != 'expense' || row['conflict'] == true ||
+        row['amount'] != paisa || row['ledgerId'] == null) return false;
+    final entry = Hive.box<Expense>('expenses').get(row['ledgerId']);
+    if (entry == null || entry.deletedAt != null || entry.walletId != walletId ||
+        (entry.amount * 100).round() != paisa) return false;
+    await box.put(key, {...row, 'receiptItems': items, 'receiptAttached': true});
+    return true;
+  });
+
   static List<Map> matches(PaymentAlert alert) => records.where((row) =>
       row['done'] != true && row['conflict'] != true &&
       alert.pairsWith(PaymentAlert.fromMap(row))).toList();
