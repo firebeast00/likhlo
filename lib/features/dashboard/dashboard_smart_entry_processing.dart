@@ -33,6 +33,7 @@ extension _DashboardSmartEntryProcessingMethods on _HomeScreenState {
       String text, {
         SmartInputSource source = SmartInputSource.typed,
         SmartInputPlan? preparedVoicePlan,
+        String? pendingEntryId,
       }) async {
     _dismissKeyboard();
     final normalized = text.trim();
@@ -300,7 +301,7 @@ extension _DashboardSmartEntryProcessingMethods on _HomeScreenState {
             (item) => item.id == resolvedWalletId,
       );
       final entry = Expense(
-        id: const Uuid().v4(),
+        id: pendingEntryId ?? const Uuid().v4(),
         title: _smartEntryTitle(result, wallet, type),
         amount: amountValue,
         category: type == 'income'
@@ -383,6 +384,7 @@ extension _DashboardSmartEntryProcessingMethods on _HomeScreenState {
 
     VoiceDiagnosticsService.instance.awaitingConfirmation(reason: reviewMessage);
     final confirmed = await _showAddOrEditModal(
+      pendingEntryId: pendingEntryId,
       prefilledAmount:
       amountValue == amountValue.truncateToDouble()
           ? amountValue.toStringAsFixed(0)

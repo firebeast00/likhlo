@@ -27,6 +27,19 @@ class MainActivity: FlutterFragmentActivity() {
     private var pendingBackup: Triple<ByteArray, String, MethodChannel.Result>? = null
     private var quickAction: String? = null
 
+    override fun provideFlutterEngine(context: Context): FlutterEngine =
+        PaymentAlertEngine.get(context)
+
+    override fun shouldDestroyEngineWithHost(): Boolean = false
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
+        for (channel in listOf(CHANNEL, AUDIO_CHANNEL, BACKUP_CHANNEL)) {
+            MethodChannel(messenger, channel).setMethodCallHandler(null)
+        }
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
