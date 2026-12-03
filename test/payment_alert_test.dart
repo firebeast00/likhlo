@@ -1,7 +1,38 @@
+import 'dart:convert';
+import 'package:student_expense_manager/services/gmail_payment_sync.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:student_expense_manager/services/payment_alert.dart';
 
 void main() {
+  const sender = 'alerts@bank.example';
+  const text = 'Easypaisa: PKR 850 paid to ABC Mart on 03/12/2026. '
+      'A/C ****7632. Balance PKR 12,400. Transaction ID: 123456';
+  Map payload(String type, String body, {String auth = 'pass', String from = sender}) => {
+    'headers': [
+      {'name': 'From', 'value': 'Bank <$from>'},
+      {'name': 'Authentication-Results',
+       'value': 'mx.google.com; dmarc=$auth header.from=bank.example;'},
+    ],
+    'mimeType': type,
+    'body': {'data': base64Url.encode(utf8.encode(body))},
+  };
+  test('HTML email and SMS represent the same purchase', () {
+    final email = GmailPaymentSync.parseMessage(
+        payload('text/html', '<p>${text.replaceAll('850 paid', '850</p><p>paid')}</p>'), [sender]);
+    expect(email?.paisa, 85000);
+    expect(email?.key, PaymentAlert.parse(text)?.key);
+    expect(PaymentAlert.parse(text.replaceFirst('123456', '123457'))?.key, isNot(email?.key));
+  });
+  test('rejects spoofed senders, unselected senders and pending payments', () {
+    for (final message in [
+      payload('text/plain', text, auth: 'fail'),
+      payload('text/plain', text, from: 'other@bank.example'),
+      payload('text/plain', 'Pending: $text'),
+    ]) {
+      expect(GmailPaymentSync.parseMessage(message, [sender]), isNull);
+    }
+  });
+
   const sent = 'An amount of Rs. 40000 has been successfully sent to Example of IBAN No: ****1234 on 2026-11-30 at 16:47:51. TID:1000001 via RAAST';
   const received = 'PKR 40,000.00 has been received in your Account No: ***1234 on Monday, 30-Nov-2026 at 04:47 PM. Transaction Description: RAAST Transfer Sender Account: ***8888 Transaction Reference: 200001';
 

@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import '../providers/wallet_provider.dart';
 import '../services/payment_alert.dart';
+import '../services/gmail_payment_sync.dart';
 import '../services/payment_import.dart';
 import '../services/transaction_executor.dart';
 import '../l10n/app_strings.dart';
@@ -15,9 +16,11 @@ class PaymentImportScreen extends ConsumerStatefulWidget {
 }
 
 class _PaymentImportState extends ConsumerState<PaymentImportScreen> with WidgetsBindingObserver {
+  final senders = TextEditingController();
   final input = TextEditingController();
   bool enabled = false, access = false, working = false;
   String? status;
+  DateTime? gmailSince;
   String t(String english, String urdu) => AppLanguage.read().name == 'romanUrdu' ? urdu : english;
 
   @override
@@ -55,6 +58,7 @@ class _PaymentImportState extends ConsumerState<PaymentImportScreen> with Widget
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    senders.dispose();
     input.dispose();
     super.dispose();
   }
@@ -65,21 +69,60 @@ class _PaymentImportState extends ConsumerState<PaymentImportScreen> with Widget
     final box = PaymentImport.box;
     return Scaffold(appBar: AppBar(title: Text(t('Payment alerts','Payment paighamaat'))),
       body: ValueListenableBuilder<Box>(valueListenable:box.listenable(),builder: (_,__,___) {
+        final gmail = GmailPaymentSync.config;
         final rows = PaymentImport.records.toList().reversed;
         return ListView(padding:const EdgeInsets.all(16), children:[
           if (Platform.isAndroid) ...[
-            SwitchListTile(value:enabled,title:Text(t('Capture new payment alerts','Naye payment alerts parhein')),
-              subtitle:Text(t('Reads recognized JazzCash and UBL notifications on this phone. Review is the default.',
-                'Is phone par JazzCash aur UBL ke pehchane hue alerts parhta hai. Pehle review hota hai.')),
+            SwitchListTile(value:enabled,title:Text(t('Capture SMS and JazzCash app alerts','Naye payment alerts parhein')),
+              subtitle:Text(t('Reads recognized JazzCash, Easypaisa and UBL notifications on this phone. Review is the default.',
+                'Is phone par JazzCash, Easypaisa aur UBL ke pehchane hue alerts parhta hai. Pehle review hota hai.')),
               onChanged:working ? null : (v) => _run(() async {
                 await PaymentImport.channel.invokeMethod<void>('configure',v);
-                if (!v) await box.put('payment_auto',false);
+                if (!v && gmail == null) await box.put('payment_auto',false);
                 await _refresh(); return null;
               })),
             if (enabled && !access) TextButton(onPressed:()=>_run(() async {
               await PaymentImport.channel.invokeMethod<void>('openAccess'); return null;
             }),child:Text(t('Allow Android notification access','Android notification access dein'))),
-            if (enabled && access) SwitchListTile(value:box.get('payment_auto')==true,
+            if (gmail == null) ...[
+              TextField(controller: senders, keyboardType: TextInputType.emailAddress,
+                decoration: InputDecoration(labelText: t('Bank email senders', 'Bank ke email addresses'),
+                  helperText: t('Separate full addresses with commas.', 'Poore addresses comma se alag karein.'))),
+              TextButton(onPressed: working ? null : () async {
+                final today = DateTime.now();
+                final chosen = await showDatePicker(context: context, initialDate: gmailSince ?? today,
+                    firstDate: DateTime(2004), lastDate: today);
+                if (chosen != null && mounted) setState(() => gmailSince = chosen);
+              }, child: Text(gmailSince == null ? t('Start with new emails', 'Nayi emails se shuru karein') :
+                  MaterialLocalizations.of(context).formatMediumDate(gmailSince!))),
+              TextButton(onPressed: working ? null : () => _run(() async {
+                try {
+                  if (await GmailPaymentSync.connect(senders.text, since: gmailSince)) {
+                    await GmailPaymentSync.sync(executor);
+                  }
+                } on FormatException {
+                  return t('Enter 1–10 bank email addresses.', '1 se 10 bank email addresses dein.');
+                }
+                return null;
+              }), child: Text(t('Connect Gmail', 'Gmail connect karein'))),
+              Text(t('Gmail requests read-only mailbox access. Likhlo checks new alerts from your selected senders while the app is open.',
+                'Gmail mailbox parhne ki ijazat mangta hai. App khuli ho to Likhlo chune hue senders ke naye alerts check karta hai.')),
+            ] else ...[
+              Text('Gmail · ${gmail['account']}'),
+              Text((gmail['senders'] as List).join(', ')),
+              Wrap(children: [
+                TextButton(onPressed: working ? null : () => _run(() async {
+                  final count = await GmailPaymentSync.sync(executor);
+                  return t('Recognized $count payment emails.', '$count payment emails pehchani gayin.');
+                }), child: Text(t('Sync now', 'Abhi sync karein'))),
+                TextButton(onPressed: working ? null : () => _run(() async {
+                  await GmailPaymentSync.disconnect();
+                  if (!enabled) await box.put('payment_auto', false);
+                  return null;
+                }), child: Text(t('Disconnect Gmail', 'Gmail disconnect karein'))),
+              ]),
+            ],
+            if ((enabled && access) || gmail != null) SwitchListTile(value:box.get('payment_auto')==true,
               title:Text(t('Automatically save recognized expenses','Pehchane hue kharchay khud save karein')),
               subtitle:Text(t('Applies to new alerts after a wallet has been mapped.','Wallet chunne ke baad naye alerts par lagu hoga.')),
               onChanged:(v)=>box.put('payment_auto',v)),
@@ -103,6 +146,7 @@ class _PaymentImportState extends ConsumerState<PaymentImportScreen> with Widget
             return Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(
               crossAxisAlignment:CrossAxisAlignment.start,children:[
               Text('${a.provider} · ${a.title} · Rs ${(a.paisa/100).toStringAsFixed(2)}'),
+              if (row['sources'] is List) Text((row['sources'] as List).join(' · ')),
               if(row['receiptAttached']==true) ...[
                 Text(t('Receipt attached','Receipt laga di gayi')),
                 for(final item in (row['receiptItems'] as List? ?? const []))

@@ -60,7 +60,7 @@ class PaymentAlert {
     final s = raw.replaceAll(RegExp(r'\s+'), ' ').trim();
     if (s.length > 12000 || RegExp(r'\b(?:OTP|pending|failed|reversed|refunded|unsuccessful|declined|verification code)\b',caseSensitive:false).hasMatch(s)) return null;
     String? field(String pattern) => RegExp(pattern,caseSensitive:false).firstMatch(s)?[1];
-    final refs = RegExp(r'\b(?:TID|Tx ID|Transaction Reference)\s*:?\s*([0-9]{5,20})\b',caseSensitive:false).allMatches(s).map((m)=>m[1]!).toSet();
+    final refs = RegExp(r'\b(?:TID|Tx ID|Transaction ID|Transaction Reference)\s*:?\s*([0-9]{5,20})\b',caseSensitive:false).allMatches(s).map((m)=>m[1]!).toSet();
     if (refs.length > 1) return null;
     final ref = refs.isEmpty ? null : refs.single;
     final rs = r'\b(?:Rs\.?|PKR)\s*' + _number;
@@ -71,6 +71,16 @@ class PaymentAlert {
       return PaymentAlert('JazzCash','loan',ref,'ReadyCash',_paisa(amount),
           dueText == null ? _date(s) : null, weeklyFee: fee == null ? null : _paisa(fee),
           due: dueText == null ? null : _date(dueText));
+    }
+    final easypaisa = RegExp(r'\beasypaisa\b', caseSensitive: false).hasMatch(s);
+    if (easypaisa && ref != null) {
+      final purchase = field(rs + r'\s+(?:has been |was )?paid to\b');
+      final deposit = field(rs + r'\s+(?:has been |was )?received from\b');
+      if ((purchase == null) != (deposit == null)) {
+        return PaymentAlert('Easypaisa', purchase != null ? 'expense' : 'credit',
+            ref, purchase != null ? 'Easypaisa payment' : 'Easypaisa credit',
+            _paisa((purchase ?? deposit)!), _date(s));
+      }
     }
     final out = field(rs + r'\s+has been successfully sent to\b');
     final destination = field(r'IBAN No:\s*\*+(\d{4})\b');

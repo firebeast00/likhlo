@@ -60,6 +60,21 @@ class PaymentImport {
     return true;
   });
 
+  static Future<void> receive(PaymentAlert alert, String source, DateTime received,
+      TransactionExecutor executor) => _serial(() =>
+          _receive(alert, source, received, executor));
+
+  static Future<void> _receive(PaymentAlert alert, String source, DateTime received,
+      TransactionExecutor executor) async {
+    if (alert.paisa <= 0) return;
+    await _remember(alert, source, received);
+    final record = box.get('$prefix${alert.key}') as Map;
+    if (box.get('payment_auto') == true && alert.kind == 'expense' &&
+        alert.time != null && record['conflict'] != true && record['done'] != true) {
+      await _post(record, executor);
+    }
+  }
+
   static Future<void> drain(TransactionExecutor executor) => _serial(() async {
     if (!Platform.isAndroid) return;
     final pending = await channel.invokeMapMethod<String,String>('pending') ?? {};
@@ -67,12 +82,8 @@ class PaymentImport {
       final value = jsonDecode(item.value) as Map;
       final alert = PaymentAlert.parse(value['body']);
       if (alert != null && alert.provider == value['source'] && alert.paisa > 0) {
-        await _remember(alert, 'Android alert', DateTime.fromMillisecondsSinceEpoch(value['at']));
-        final record = box.get('$prefix${alert.key}') as Map;
-        if (box.get('payment_auto') == true && alert.kind == 'expense' &&
-            alert.time != null && record['conflict'] != true && record['done'] != true) {
-          await _post(record, executor);
-        }
+        await _receive(alert, value['channel'] as String? ?? 'Android alert',
+            DateTime.fromMillisecondsSinceEpoch(value['at']), executor);
       }
       await channel.invokeMethod<void>('ack',item.key);
     }

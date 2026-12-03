@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/expense_provider.dart';
 import 'notification_entry_service.dart';
 import 'payment_import.dart';
+import 'gmail_payment_sync.dart';
 import 'transaction_executor.dart';
 
 class PaymentImportHost extends ConsumerStatefulWidget {
@@ -15,6 +16,22 @@ class PaymentImportHost extends ConsumerStatefulWidget {
 }
 
 class _PaymentImportHostState extends ConsumerState<PaymentImportHost> with WidgetsBindingObserver {
+  Timer? _gmailTimer;
+
+  void _startGmail() {
+    _gmailTimer?.cancel();
+    unawaited(_syncGmail());
+    _gmailTimer = Timer.periodic(const Duration(minutes: 5), (_) => unawaited(_syncGmail()));
+  }
+
+  Future<void> _syncGmail() async {
+    try {
+      if (mounted) await GmailPaymentSync.sync(ref.read(transactionExecutorProvider));
+    } catch (error) {
+      debugPrint('Payment email sync unavailable: ${error.runtimeType}');
+    }
+  }
+
   @override
   void initState() {
     super.initState();
@@ -26,6 +43,7 @@ class _PaymentImportHostState extends ConsumerState<PaymentImportHost> with Widg
         if (call.method == 'changed') await _drain();
       });
       unawaited(_drain());
+      _startGmail();
     }
   }
 
@@ -39,11 +57,17 @@ class _PaymentImportHostState extends ConsumerState<PaymentImportHost> with Widg
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) unawaited(_drain());
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_drain());
+      _startGmail();
+    } else {
+      _gmailTimer?.cancel();
+    }
   }
 
   @override
   void dispose() {
+    _gmailTimer?.cancel();
     NotificationEntryService.foregroundStore = null;
     if (Platform.isAndroid) {
       WidgetsBinding.instance.removeObserver(this);
