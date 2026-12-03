@@ -173,11 +173,6 @@ class MainActivity: FlutterFragmentActivity() {
         return String(cipher.doFinal(bytes.copyOfRange(12, bytes.size)), Charsets.UTF_8)
     }
 
-    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
-        PaymentAlertListener.changed = null
-        super.cleanUpFlutterEngine(flutterEngine)
-    }
-
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
