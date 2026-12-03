@@ -13,9 +13,21 @@ extension _DashboardNotificationMethods on _HomeScreenState {
   }
 
   Future<void> _reviewPendingNotificationEntry() async {
-    final stored = Hive.box('preferences').get(
-      NotificationEntryService.pendingReviewKey,
-    );
+    final preferences = Hive.box('preferences');
+    final keys = NotificationEntryService.pendingKeys(preferences);
+    String? selected = keys.isEmpty ? null : keys.first;
+    if (keys.length > 1) {
+      selected = await showModalBottomSheet<String>(
+        context: context,
+        builder: (sheet) => SafeArea(child: ListView(shrinkWrap: true, children: [
+          for (final key in keys)
+            ListTile(title: Text(preferences.get(key)['text'].toString()),
+              onTap: () => Navigator.pop(sheet, key)),
+        ])),
+      );
+      if (!mounted || selected == null) return;
+    }
+    final stored = selected == null ? null : preferences.get(selected);
     final text = stored is Map ? stored['text']?.toString().trim() : null;
     if (text == null || text.isEmpty) {
       _showTransactionInfo(
@@ -32,7 +44,7 @@ extension _DashboardNotificationMethods on _HomeScreenState {
         await _processNLP(text, source: SmartInputSource.notification);
     if (saved && Hive.isBoxOpen('preferences')) {
       await Hive.box('preferences').delete(
-        NotificationEntryService.pendingReviewKey,
+        selected,
       );
     }
   }

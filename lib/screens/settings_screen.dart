@@ -1,5 +1,6 @@
 import '../l10n/app_strings.dart';
 import 'voice_diagnostics_screen.dart';
+import 'payment_import_screen.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -698,6 +699,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           _buildSettingsGroup(
             isDark: isDark,
             children: [
+              ListTile(
+                leading: const Icon(Icons.receipt_long_outlined),
+                title: Text(AppLanguage.read().name == 'romanUrdu' ? 'Payment paighamaat' : 'Payment alerts'),
+                onTap: () => Navigator.push(context, MaterialPageRoute<void>(
+                    builder: (_) => const PaymentImportScreen())),
+              ),
               LanguageSettingsTile(
                 language: settings.appLanguage,
                 onChanged: _changingLanguage ? null : (value) {

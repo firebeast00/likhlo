@@ -1,0 +1,131 @@
+import 'dart:io';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:hive_flutter/hive_flutter.dart';
+import '../providers/wallet_provider.dart';
+import '../services/payment_alert.dart';
+import '../services/payment_import.dart';
+import '../services/transaction_executor.dart';
+import '../l10n/app_strings.dart';
+
+class PaymentImportScreen extends ConsumerStatefulWidget {
+  const PaymentImportScreen({super.key});
+  @override
+  ConsumerState<PaymentImportScreen> createState() => _PaymentImportState();
+}
+
+class _PaymentImportState extends ConsumerState<PaymentImportScreen> with WidgetsBindingObserver {
+  final input = TextEditingController();
+  bool enabled = false, access = false, working = false;
+  String? status;
+  String t(String english, String urdu) => AppLanguage.read().name == 'romanUrdu' ? urdu : english;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _refresh();
+  }
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _refresh();
+  }
+  Future<void> _refresh() async {
+    if (!Platform.isAndroid) return;
+    try {
+      final on = await PaymentImport.channel.invokeMethod<bool>('enabled') ?? false;
+      final granted = await PaymentImport.channel.invokeMethod<bool>('access') ?? false;
+      if (mounted) setState(() { enabled = on; access = granted; });
+    } catch (_) {
+      if (mounted) setState(() => status = 'Notification access unavailable.');
+    }
+  }
+  Future<void> _run(Future<String?> Function() work) async {
+    if (working) return;
+    setState(() {working = true; status = null;});
+    try {
+      final result = await work();
+      if (mounted) setState(() => status = result);
+    } catch (_) {
+      if (mounted) setState(() => status = t('Could not finish. Try again.', 'Mukammal nahin hua. Dobara koshish karein.'));
+    } finally {
+      if (mounted) setState(() => working = false);
+    }
+  }
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    input.dispose();
+    super.dispose();
+  }
+  @override
+  Widget build(BuildContext context) {
+    final wallets = ref.watch(walletProvider);
+    final executor = ref.watch(transactionExecutorProvider);
+    final box = PaymentImport.box;
+    return Scaffold(appBar: AppBar(title: Text(t('Payment alerts','Payment paighamaat'))),
+      body: ValueListenableBuilder<Box>(valueListenable:box.listenable(),builder: (_,__,___) {
+        final rows = PaymentImport.records.toList().reversed;
+        return ListView(padding:const EdgeInsets.all(16), children:[
+          if (Platform.isAndroid) ...[
+            SwitchListTile(value:enabled,title:Text(t('Capture new payment alerts','Naye payment alerts parhein')),
+              subtitle:Text(t('Reads recognized JazzCash and UBL notifications on this phone. Review is the default.',
+                'Is phone par JazzCash aur UBL ke pehchane hue alerts parhta hai. Pehle review hota hai.')),
+              onChanged:working ? null : (v) => _run(() async {
+                await PaymentImport.channel.invokeMethod<void>('configure',v);
+                if (!v) await box.put('payment_auto',false);
+                await _refresh(); return null;
+              })),
+            if (enabled && !access) TextButton(onPressed:()=>_run(() async {
+              await PaymentImport.channel.invokeMethod<void>('openAccess'); return null;
+            }),child:Text(t('Allow Android notification access','Android notification access dein'))),
+            if (enabled && access) SwitchListTile(value:box.get('payment_auto')==true,
+              title:Text(t('Automatically save recognized expenses','Pehchane hue kharchay khud save karein')),
+              subtitle:Text(t('Applies to new alerts after a wallet has been mapped.','Wallet chunne ke baad naye alerts par lagu hoga.')),
+              onChanged:(v)=>box.put('payment_auto',v)),
+          ],
+          TextField(controller:input,minLines:2,maxLines:5,decoration:InputDecoration(
+            labelText:t('Paste one SMS or email','Ek SMS ya email paste karein'))),
+          TextButton(onPressed:working ? null : ()=>_run(() async {
+            final ok=await PaymentImport.paste(input.text);
+            if(ok) input.clear();
+            return ok ? t('Message recognized.','Paigham pehchan liya.') : t('No supported completed payment found.','Koi pehchani hui mukammal payment nahin mili.');
+          }),child:Text(t('Read message','Paigham parhein'))),
+          if(status!=null) Text(status!,style:Theme.of(context).textTheme.bodyMedium),
+          for(final row in rows) Builder(builder:(context) {
+            final a = PaymentAlert.fromMap(row);
+            final selected = PaymentImport.wallet(a);
+            final done=row['done']==true, transfer=a.kind.startsWith('transfer');
+            final terms = [
+              if(a.weeklyFee!=null) 'Rs ${(a.weeklyFee!/100).toStringAsFixed(2)} / week',
+              if(a.due!=null) 'Due ${a.due!.toIso8601String().substring(0,10)}',
+            ];
+            return Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(
+              crossAxisAlignment:CrossAxisAlignment.start,children:[
+              Text('${a.provider} · ${a.title} · Rs ${(a.paisa/100).toStringAsFixed(2)}'),
+              if(terms.isNotEmpty) Text(terms.join(' · ')),
+              if(row['conflict']==true) Text(t('Conflicting reference. Check the original messages.','Reference mein farq hai. Asal paigham dekhein.'))
+              else if(done) Text(row['ledgerId']==null ? t('Dismissed','Hata diya') : t('Recorded','Darj hai'))
+              else ...[
+                if(a.kind!='notice') DropdownButton<String>(isExpanded:true,
+                  hint:Text(t('Choose your wallet','Apna wallet chunein')),
+                  value:wallets.any((w)=>w.id==selected) ? selected : null,
+                  items:[for(final w in wallets) DropdownMenuItem(value:w.id,child:Text(w.name))],
+                  onChanged:(id)=>box.put(PaymentImport.walletKey(a),id)),
+                if(transfer) Text(PaymentImport.matches(a).length==1 ?
+                    t('Matching transfer found. Confirm both wallets belong to you.','Transfer match hua. Dono wallets apne honay ki tasdeeq karein.') :
+                    t('Waiting for matching debit and credit.','Debit aur credit ke match ka intezar hai.')),
+                if(a.kind=='notice') Text(t('Supporting debit advice.','Debit ki mazeed tafseel.'))
+                else if(a.kind!='review') TextButton(onPressed:working ? null : ()=>_run(()=>PaymentImport.post(row,executor)),
+                  child:Text(transfer ? t('Confirm own transfer','Apna transfer darj karein') :
+                    a.kind=='loan' ? t('Record borrowed money','Qarz darj karein') :
+                    a.kind=='credit' ? t('Confirm as income','Aamdani ki tasdeeq karein') : t('Save expense','Kharcha save karein'))),
+                TextButton(onPressed:working ? null : ()=>PaymentImport.dismiss(a),
+                  child:Text(t('Dismiss','Hata dein'))),
+              ],
+            ])));
+          }),
+        ]);
+      }));
+  }
+}

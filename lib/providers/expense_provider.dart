@@ -360,7 +360,17 @@ class ExpenseNotifier extends StateNotifier<ExpenseState> {
 
   /// Persists related records together and emits a single UI update. Transfers
   /// use this path so the dashboard never renders a half-complete pair.
-  Future<bool> addExpenses(Iterable<Expense> expenses) async {
+  Future<void> _writeTail = Future<void>.value();
+
+  Future<T> _write<T>(Future<T> Function() action) {
+    final result = _writeTail.then((_) => action());
+    _writeTail = result.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+    return result;
+  }
+
+  Future<bool> addExpenses(Iterable<Expense> expenses) => _write(() => _addExpenses(expenses));
+
+  Future<bool> _addExpenses(Iterable<Expense> expenses) async {
     final additions = expenses.toList(growable: false);
     if (additions.isEmpty ||
         additions.any(
@@ -394,7 +404,9 @@ class ExpenseNotifier extends StateNotifier<ExpenseState> {
     return true;
   }
 
-  Future<bool> editExpense(String id, Expense updated) async {
+  Future<bool> editExpense(String id, Expense updated) => _write(() => _editExpense(id, updated));
+
+  Future<bool> _editExpense(String id, Expense updated) async {
     if (updated.id != id || !updated.amount.isFinite || updated.amount <= 0) {
       return false;
     }
@@ -454,7 +466,9 @@ class ExpenseNotifier extends StateNotifier<ExpenseState> {
     return true;
   }
 
-  Future<bool> deleteExpense(String id) async {
+  Future<bool> deleteExpense(String id) => _write(() => _deleteExpense(id));
+
+  Future<bool> _deleteExpense(String id) async {
     final existing = findById(id);
     if (existing == null) return false;
     final linkedDebt = _udharLinks.find(id);
@@ -498,7 +512,9 @@ class ExpenseNotifier extends StateNotifier<ExpenseState> {
     return true;
   }
 
-  Future<bool> deleteTransferPair(String transactionId) async {
+  Future<bool> deleteTransferPair(String transactionId) => _write(() => _deleteTransferPair(transactionId));
+
+  Future<bool> _deleteTransferPair(String transactionId) async {
     final separator = transactionId.endsWith('_out')
         ? '_out'
         : transactionId.endsWith('_in')
@@ -528,7 +544,9 @@ class ExpenseNotifier extends StateNotifier<ExpenseState> {
     return true;
   }
 
-  Future<bool> restoreExpense(String id) async {
+  Future<bool> restoreExpense(String id) => _write(() => _restoreExpense(id));
+
+  Future<bool> _restoreExpense(String id) async {
     final deleted = findDeletedById(id);
     if (deleted == null) return false;
     if (id.endsWith('_settlement') &&
@@ -573,7 +591,9 @@ class ExpenseNotifier extends StateNotifier<ExpenseState> {
     return true;
   }
 
-  Future<bool> restoreTransferPair(String transactionId) async {
+  Future<bool> restoreTransferPair(String transactionId) => _write(() => _restoreTransferPair(transactionId));
+
+  Future<bool> _restoreTransferPair(String transactionId) async {
     final transferId = transactionId.endsWith('_out')
         ? transactionId.substring(0, transactionId.length - 4)
         : transactionId.endsWith('_in')
@@ -608,7 +628,9 @@ class ExpenseNotifier extends StateNotifier<ExpenseState> {
     return true;
   }
 
-  Future<bool> permanentlyDelete(String id) async {
+  Future<bool> permanentlyDelete(String id) => _write(() => _permanentlyDelete(id));
+
+  Future<bool> _permanentlyDelete(String id) async {
     final deleted = findDeletedById(id);
     if (deleted == null) return false;
     if (id.endsWith('_settlement') &&
@@ -641,7 +663,9 @@ class ExpenseNotifier extends StateNotifier<ExpenseState> {
     return true;
   }
 
-  Future<void> emptyTrash() async {
+  Future<void> emptyTrash() => _write(() => _emptyTrash());
+
+  Future<void> _emptyTrash() async {
     final deletedIds = state.deletedExpenses.map((entry) => entry.id).toList();
     final keys = state.deletedExpenses
         .map((entry) => _findKeyForId(entry.id))
@@ -656,7 +680,9 @@ class ExpenseNotifier extends StateNotifier<ExpenseState> {
 
   Future<void> cleanupExpiredTrash({
     Duration retention = const Duration(days: 30),
-  }) async {
+  }) => _write(() => _cleanupExpiredTrash(retention));
+
+  Future<void> _cleanupExpiredTrash(Duration retention) async {
     final cutoff = DateTime.now().subtract(retention);
     final expiredIds = <String>{};
     for (final entry in state.deletedExpenses) {
@@ -690,7 +716,9 @@ class ExpenseNotifier extends StateNotifier<ExpenseState> {
     );
   }
 
-  Future<void> reassignWallet(String fromWalletId, String toWalletId) async {
+  Future<void> reassignWallet(String fromWalletId, String toWalletId) => _write(() => _reassignWallet(fromWalletId, toWalletId));
+
+  Future<void> _reassignWallet(String fromWalletId, String toWalletId) async {
     if (fromWalletId == toWalletId) return;
     final entries = _box
         .toMap()

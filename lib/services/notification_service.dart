@@ -41,6 +41,7 @@ Future<_NotificationEntryOutcome> _processNotificationEntry(
     final result = await NotificationEntryService().process(
       input: input,
       notificationId: notificationId,
+      eventId: response.payload,
     );
     final status = NotificationService().persistentStatusSnapshot();
     return _NotificationEntryOutcome(
@@ -55,6 +56,7 @@ Future<_NotificationEntryOutcome> _processNotificationEntry(
     mainPort.send({
       'input': input,
       'notificationId': notificationId,
+      'eventId': response.payload,
       'replyTo': reply.sendPort,
     });
     final message = await reply.first.timeout(const Duration(seconds: 20));
@@ -161,6 +163,7 @@ class NotificationService {
       final replyTo = message['replyTo'];
       if (replyTo is! SendPort) return;
       final result = await NotificationEntryService().process(
+        eventId: message['eventId'] as String?,
         input: message['input']?.toString() ?? '',
         notificationId: message['notificationId'] is int
             ? message['notificationId'] as int
@@ -365,6 +368,9 @@ class NotificationService {
             showsUserInterface: false,
             cancelNotification: false,
           ),
+          if (prefBox != null && NotificationEntryService.pendingKeys(prefBox).isNotEmpty)
+            AndroidNotificationAction(reviewEntryActionId, _strings.display('Review'),
+                showsUserInterface: true, cancelNotification: false),
           AndroidNotificationAction(
             'action_voice_log',
             _strings.display('Voice entry'),
@@ -379,6 +385,7 @@ class NotificationService {
         _strings.display('Likhlo Quick Entry'),
         _strings.display('Spent today: Rs. ${spentToday.toStringAsFixed(0)} • Balance: Rs. ${remainingToday.toStringAsFixed(0)}'),
         details,
+        payload: 'quick_entry/${DateTime.now().microsecondsSinceEpoch}',
       );
     } catch (e) {
       debugPrint("❌ Error showing Persistent Notification: $e");

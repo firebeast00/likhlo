@@ -25,12 +25,26 @@ class NotificationEntryResult {
 /// the dashboard isolate. All writes still pass through [TransactionExecutor].
 class NotificationEntryService {
   static const pendingReviewKey = 'pending_notification_entry_v1';
-  static const _dedupeKey = 'notification_entry_dedupe_v1';
+  static const reviewPrefix = 'notification_review/';
+  static TransactionStore Function()? foregroundStore;
+  static Future<void> _tail = Future<void>.value();
+
+  static List<String> pendingKeys(Box preferences) => [
+    if (preferences.get(pendingReviewKey) is Map) pendingReviewKey,
+    ...preferences.keys.whereType<String>().where((key) => key.startsWith(reviewPrefix)),
+  ];
 
   Future<NotificationEntryResult> process({
     required String input,
     required int notificationId,
-  }) async {
+    String? eventId,
+  }) {
+    final operation = _tail.then((_) => _process(input, eventId));
+    _tail = operation.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+    return operation;
+  }
+
+  Future<NotificationEntryResult> _process(String input, String? eventId) async {
     final normalizedInput = input.trim();
     if (normalizedInput.isEmpty) {
       return const NotificationEntryResult(
@@ -42,7 +56,11 @@ class NotificationEntryService {
     try {
       await _openStorage();
       final preferences = Hive.box('preferences');
-      if (await _isDuplicate(preferences, notificationId, normalizedInput)) {
+      final id = eventId == null
+          ? const Uuid().v4()
+          : const Uuid().v5(Uuid.NAMESPACE_URL, 'likhlo/quick-entry/$eventId/$normalizedInput');
+      final reviewKey = '$reviewPrefix$id';
+      if (Hive.box<Expense>('expenses').containsKey(id)) {
         return const NotificationEntryResult(
           NotificationEntryDisposition.duplicate,
           'This notification entry was already handled.',
@@ -74,7 +92,7 @@ class NotificationEntryService {
         )),
       );
       if (plan.command is! AddSmartTransactionCommand) {
-        await _queueReview(preferences, normalizedInput);
+        await _queueReview(preferences, reviewKey, normalizedInput);
         return const NotificationEntryResult(
           NotificationEntryDisposition.review,
           'Open Likhlo to review this command.',
@@ -83,27 +101,20 @@ class NotificationEntryService {
 
       final parsed = plan.parsed;
       final wallets = Hive.box<Wallet>('wallets').values.toList();
-      final entries = Hive.box<Expense>('expenses')
-          .values
-          .where((entry) => entry.deletedAt == null)
-          .toList();
+      final movements = <String, double>{};
+      for (final entry in Hive.box<Expense>('expenses').values) {
+        if (entry.deletedAt != null) continue;
+        movements.update(entry.walletId,
+            (balance) => balance + (entry.type == 'income' ? entry.amount : -entry.amount),
+            ifAbsent: () => entry.type == 'income' ? entry.amount : -entry.amount);
+      }
       final accounts = wallets
           .map(
             (wallet) => SmartEntryAccount(
               id: wallet.id,
               name: wallet.name,
               type: wallet.walletType,
-              availableBalance: wallet.balance +
-                  entries
-                      .where((entry) => entry.walletId == wallet.id)
-                      .fold<double>(
-                        0,
-                        (sum, entry) =>
-                            sum +
-                            (entry.type == 'income'
-                                ? entry.amount
-                                : -entry.amount),
-                      ),
+              availableBalance: wallet.balance + (movements[wallet.id] ?? 0),
               isBackup: wallet.isBackup,
             ),
           )
@@ -133,7 +144,7 @@ class NotificationEntryService {
             hasResolvedWallet: walletId != null,
             semanticConfidence: confidence.score,
           )) {
-        await _queueReview(preferences, normalizedInput);
+        await _queueReview(preferences, reviewKey, normalizedInput);
         return const NotificationEntryResult(
           NotificationEntryDisposition.review,
           'Entry needs review before it can be saved.',
@@ -141,7 +152,7 @@ class NotificationEntryService {
       }
 
       final entry = Expense(
-        id: const Uuid().v4(),
+        id: id,
         title: coreTransactionTitle(parsed.title),
         amount: parsed.amount,
         date: parsed.date,
@@ -151,17 +162,17 @@ class NotificationEntryService {
         walletId: walletId!,
       );
       final execution = await TransactionExecutor(
-        _HeadlessTransactionStore(),
+        foregroundStore?.call() ?? _HeadlessTransactionStore(),
         enableAudio: false,
       ).execute(CreateTransactionCommand(entry));
       if (!execution.succeeded) {
-        await _queueReview(preferences, normalizedInput);
+        await _queueReview(preferences, reviewKey, normalizedInput);
         return NotificationEntryResult(
           NotificationEntryDisposition.failed,
           execution.reason ?? 'The entry could not be saved.',
         );
       }
-      await preferences.delete(pendingReviewKey);
+      await preferences.delete(reviewKey);
       return NotificationEntryResult(
         NotificationEntryDisposition.saved,
         '${entry.title} — Rs. ${entry.amount.toStringAsFixed(0)} saved.',
@@ -192,31 +203,8 @@ class NotificationEntryService {
     if (!Hive.isBoxOpen('wallets')) await Hive.openBox<Wallet>('wallets');
   }
 
-  Future<bool> _isDuplicate(Box preferences, int id, String input) async {
-    final signature = '$id:${_stableHash(input.toLowerCase())}';
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final stored = preferences.get(_dedupeKey);
-    if (stored is Map &&
-        stored['signature'] == signature &&
-        stored['at'] is num &&
-        now - (stored['at'] as num).toInt() < 15000) {
-      return true;
-    }
-    await preferences.put(_dedupeKey, {'signature': signature, 'at': now});
-    return false;
-  }
-
-  int _stableHash(String value) {
-    var hash = 0x811c9dc5;
-    for (final unit in value.codeUnits) {
-      hash ^= unit;
-      hash = (hash * 0x01000193) & 0x7fffffff;
-    }
-    return hash;
-  }
-
-  Future<void> _queueReview(Box preferences, String input) => preferences.put(
-        pendingReviewKey,
+  Future<void> _queueReview(Box preferences, String key, String input) => preferences.put(
+        key,
         {'text': input, 'createdAt': DateTime.now().toIso8601String()},
       );
 }

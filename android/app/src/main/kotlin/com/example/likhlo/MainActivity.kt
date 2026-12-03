@@ -30,6 +30,41 @@ class MainActivity: FlutterFragmentActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
+        val alerts = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.likhlo/payment_alerts")
+        val inbox = getSharedPreferences(PaymentAlertListener.STORE, Context.MODE_PRIVATE)
+        PaymentAlertListener.changed = { alerts.invokeMethod("changed", null) }
+        alerts.setMethodCallHandler { call, result ->
+            try {
+                when (call.method) {
+                    "enabled" -> result.success(inbox.getBoolean("enabled", false))
+                    "access" -> {
+                        val component = android.content.ComponentName(this, PaymentAlertListener::class.java)
+                        val listeners = android.provider.Settings.Secure.getString(contentResolver, "enabled_notification_listeners").orEmpty()
+                        result.success(listeners.split(":").any { android.content.ComponentName.unflattenFromString(it) == component })
+                    }
+                    "configure" -> {
+                        val enabled = call.arguments == true
+                        val edit = inbox.edit()
+                        if (!enabled) edit.clear()
+                        edit.putBoolean("enabled", enabled).apply()
+                        result.success(null)
+                    }
+                    "openAccess" -> {
+                        startActivity(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"))
+                        result.success(null)
+                    }
+                    "pending" -> result.success(inbox.all.filterKeys { it.startsWith("event/") })
+                    "ack" -> {
+                        val key = call.arguments as? String
+                        if (key != null && key.startsWith("event/")) inbox.edit().remove(key).apply()
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            } catch (e: Exception) {
+                result.error("alert_inbox", e.localizedMessage, null)
+            }
+        }
         quickAction = intent.getStringExtra("quick_action")
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
@@ -158,6 +193,11 @@ class MainActivity: FlutterFragmentActivity() {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, backupKey(), GCMParameterSpec(128, bytes.copyOfRange(0, 12)))
         return String(cipher.doFinal(bytes.copyOfRange(12, bytes.size)), Charsets.UTF_8)
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        PaymentAlertListener.changed = null
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 
     override fun onNewIntent(intent: Intent) {
