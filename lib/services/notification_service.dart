@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:ui' show IsolateNameServer;
@@ -16,19 +17,29 @@ import '../models/debt_model.dart';
 
 const _notificationEntryPortName = 'likhlo_notification_entry_port_v1';
 
-class _NotificationEntryOutcome {
-  final NotificationEntryResult result;
-  final double? remainingToday;
-  final double? spentToday;
+/// Hive boxes have a single owner across the UI and notification isolates.
+class LedgerStorageLease {
+  static const _name = 'likhlo_ledger_storage_owner';
+  final ReceivePort _port;
 
-  const _NotificationEntryOutcome(
-    this.result, {
-    this.remainingToday,
-    this.spentToday,
-  });
+  LedgerStorageLease._(this._port);
+
+  static LedgerStorageLease? tryAcquire() {
+    final port = ReceivePort();
+    if (IsolateNameServer.registerPortWithName(port.sendPort, _name)) {
+      return LedgerStorageLease._(port);
+    }
+    port.close();
+    return null;
+  }
+
+  void release() {
+    IsolateNameServer.removePortNameMapping(_name);
+    _port.close();
+  }
 }
 
-Future<_NotificationEntryOutcome> _processNotificationEntry(
+Future<NotificationEntryResult> _processNotificationEntry(
   NotificationResponse response,
 ) async {
   final input = response.input ?? '';
@@ -38,16 +49,9 @@ Future<_NotificationEntryOutcome> _processNotificationEntry(
     _notificationEntryPortName,
   );
   if (mainPort == null) {
-    final result = await NotificationEntryService().process(
-      input: input,
-      notificationId: notificationId,
-      eventId: response.payload,
-    );
-    final status = NotificationService().persistentStatusSnapshot();
-    return _NotificationEntryOutcome(
-      result,
-      remainingToday: status?['remainingToday'],
-      spentToday: status?['spentToday'],
+    return const NotificationEntryResult(
+      NotificationEntryDisposition.failed,
+      'The entry could not be saved. Please try again.',
     );
   }
 
@@ -67,17 +71,9 @@ Future<_NotificationEntryOutcome> _processNotificationEntry(
         (value) => value.name == dispositionName,
         orElse: () => NotificationEntryDisposition.failed,
       );
-      return _NotificationEntryOutcome(
-        NotificationEntryResult(
-          disposition,
-          message['message']?.toString() ?? 'The entry could not be saved.',
-        ),
-        remainingToday: message['remainingToday'] is num
-            ? (message['remainingToday'] as num).toDouble()
-            : null,
-        spentToday: message['spentToday'] is num
-            ? (message['spentToday'] as num).toDouble()
-            : null,
+      return NotificationEntryResult(
+        disposition,
+        message['message']?.toString() ?? 'The entry could not be saved.',
       );
     }
   } catch (error) {
@@ -85,11 +81,9 @@ Future<_NotificationEntryOutcome> _processNotificationEntry(
   } finally {
     reply.close();
   }
-  return const _NotificationEntryOutcome(
-    NotificationEntryResult(
-      NotificationEntryDisposition.failed,
-      'The entry could not be saved. Please try again.',
-    ),
+  return const NotificationEntryResult(
+    NotificationEntryDisposition.failed,
+    'The entry could not be saved. Please try again.',
   );
 }
 
@@ -99,18 +93,35 @@ void notificationTapBackground(NotificationResponse response) async {
   WidgetsFlutterBinding.ensureInitialized();
   final notifications = NotificationService();
   await notifications.initializeForBackgroundAction();
-  final outcome = await _processNotificationEntry(response);
-  // Re-post the pinned card first so Android clears the remote-input spinner
-  // even when the visible app isolate is not running.
-  if (outcome.remainingToday != null && outcome.spentToday != null) {
-    await notifications.updatePersistentStatusBarWidget(
-      remainingToday: outcome.remainingToday!,
-      spentToday: outcome.spentToday!,
-    );
-  } else {
-    await notifications.refreshPersistentStatusBarWidget();
+  // Let an app that is starting claim storage before doing a direct write.
+  LedgerStorageLease? lease;
+  for (var attempt = 0; attempt < 100; attempt++) {
+    if (IsolateNameServer.lookupPortByName(_notificationEntryPortName) != null) break;
+    lease = LedgerStorageLease.tryAcquire();
+    if (lease != null) break;
+    await Future<void>.delayed(const Duration(milliseconds: 100));
   }
-  await notifications.showNotificationEntryResult(outcome.result);
+  if (lease == null) {
+    final outcome = await _processNotificationEntry(response);
+    await notifications.showNotificationEntryResult(outcome);
+    return;
+  }
+  try {
+    final result = await NotificationEntryService().process(
+      input: response.input ?? '',
+      notificationId: response.id ?? NotificationService.persistentBarId,
+      eventId: response.payload,
+    );
+    await notifications.refreshPersistentStatusBarWidget();
+    await notifications.showNotificationEntryResult(result);
+  } finally {
+    try {
+      await Hive.close();
+    } finally {
+      lease.release();
+    }
+  }
+
 }
 
 class NotificationService {
@@ -146,7 +157,7 @@ class NotificationService {
     return action;
   }
 
-  void startBackgroundEntryBridge() {
+  void startBackgroundEntryBridge({Future<bool>? storageReady}) {
     if (_entryBridgePort != null) return;
     IsolateNameServer.removePortNameMapping(_notificationEntryPortName);
     final port = ReceivePort();
@@ -162,6 +173,13 @@ class NotificationService {
       if (message is! Map) return;
       final replyTo = message['replyTo'];
       if (replyTo is! SendPort) return;
+      if (storageReady != null && !await storageReady) {
+        replyTo.send({
+          'disposition': 'failed',
+          'message': 'Likhlo storage could not be opened.',
+        });
+        return;
+      }
       final result = await NotificationEntryService().process(
         eventId: message['eventId'] as String?,
         input: message['input']?.toString() ?? '',
@@ -169,12 +187,11 @@ class NotificationService {
             ? message['notificationId'] as int
             : persistentBarId,
       );
-      final status = persistentStatusSnapshot();
+      unawaited(refreshPersistentStatusBarWidget());
       replyTo.send({
         'disposition': result.disposition.name,
         'appLanguage': AppLanguage.read().name,
         'message': result.message,
-        if (status != null) ...status,
       });
     });
   }

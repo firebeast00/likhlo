@@ -1,6 +1,7 @@
 import 'l10n/app_strings.dart';
 import 'l10n/material_strings.dart';
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -26,13 +27,26 @@ import 'providers/settings_provider.dart';
 import 'providers/expense_provider.dart';
 import 'services/serialized_expense_notifier.dart';
 import 'services/payment_import_host.dart';
+import 'services/payment_import.dart';
+import 'services/notification_entry_service.dart';
+import 'services/transaction_executor.dart';
+import 'providers/wallet_provider.dart';
 import 'widgets/app_lock_gate.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
+  final storageReady = Completer<bool>();
+  NotificationService().startBackgroundEntryBridge(storageReady: storageReady.future);
+  LedgerStorageLease? lease;
   Object? storageError;
   try {
+    for (var attempt = 0; attempt < 150; attempt++) {
+      lease = LedgerStorageLease.tryAcquire();
+      if (lease != null) break;
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    if (lease == null) throw StateError('The ledger is busy.');
     await Hive.initFlutter().timeout(const Duration(seconds: 20));
 
     // Register Adapters
@@ -61,13 +75,43 @@ void main() async {
     debugPrint("Hive Initialization Error: $e");
   }
 
+  final container = ProviderContainer(overrides: [
+    expenseProvider.overrideWith((ref) => SerializedExpenseNotifier()),
+  ]);
   if (storageError == null) {
-    NotificationService().startBackgroundEntryBridge();
+    NotificationEntryService.foregroundStore =
+        () => ExpenseTransactionStore(container.read(expenseProvider.notifier));
+    NotificationEntryService.foregroundBalance =
+        (walletId) => container.read(walletProvider.notifier).getBalanceForWallet(walletId);
+    unawaited(NotificationEntryService().recover().catchError((Object error) {
+      debugPrint('Quick entry recovery unavailable: ${error.runtimeType}');
+    }));
+    if (Platform.isAndroid) {
+      Future<void> drain() async {
+        try {
+          final executor = TransactionExecutor(
+            ExpenseTransactionStore(container.read(expenseProvider.notifier)),
+            enableAudio: false,
+          );
+          await PaymentImport.drain(executor);
+        } catch (error) {
+          debugPrint('Payment inbox unavailable: ${error.runtimeType}');
+        }
+      }
+      PaymentImport.channel.setMethodCallHandler((call) async {
+        if (call.method == 'changed') await drain();
+      });
+      unawaited(drain());
+    }
+  } else if (lease != null) {
+    await Hive.close();
+    lease.release();
   }
+  storageReady.complete(storageError == null);
 
   runApp(
-    ProviderScope(
-      overrides: [expenseProvider.overrideWith((ref) => SerializedExpenseNotifier())],
+    UncontrolledProviderScope(
+      container: container,
       child: storageError == null
           ? const PaymentImportHost(child: LikhloApp())
           : LikhloApp(startupError: storageError.toString()),

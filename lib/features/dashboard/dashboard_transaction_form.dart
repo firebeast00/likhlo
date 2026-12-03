@@ -3,6 +3,7 @@ part of '../../screens/home_screen.dart';
 extension _DashboardTransactionFormMethods on _HomeScreenState {
   Future<bool?> _showAddOrEditModal({
     Expense? existing,
+    String? pendingEntryId,
     String? prefilledAmount,
     String? prefilledTitle,
     String? prefilledCategory,
@@ -297,7 +298,7 @@ extension _DashboardTransactionFormMethods on _HomeScreenState {
                           }
                           final fromName = wallets.firstWhere((w) => w.id == selectedWalletId).name;
                           final toName = wallets.firstWhere((w) => w.id == transferToWalletId).name;
-                          final transferId = const Uuid().v4();
+                          final transferId = pendingEntryId ?? const Uuid().v4();
 
                           final transferResult = await ref
                               .read(transactionExecutorProvider)
@@ -326,7 +327,7 @@ extension _DashboardTransactionFormMethods on _HomeScreenState {
 
                           final finalCategory = transactionType == 'income' ? 'Income / Allowance' : selectedCategory;
                           if (existing == null) {
-                            final newEntry = Expense(id: const Uuid().v4(), title: finalTitle, amount: amt, date: selectedDate, category: finalCategory, colorValue: primaryColor.toARGB32(), type: transactionType, walletId: selectedWalletId);
+                            final newEntry = Expense(id: pendingEntryId ?? const Uuid().v4(), title: finalTitle, amount: amt, date: selectedDate, category: finalCategory, colorValue: primaryColor.toARGB32(), type: transactionType, walletId: selectedWalletId);
                             final createResult = await ref
                                 .read(transactionExecutorProvider)
                                 .execute(CreateTransactionCommand(newEntry));

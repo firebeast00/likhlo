@@ -27,25 +27,70 @@ class NotificationEntryService {
   static const pendingReviewKey = 'pending_notification_entry_v1';
   static const reviewPrefix = 'notification_review/';
   static TransactionStore Function()? foregroundStore;
+  static double Function(String walletId)? foregroundBalance;
   static Future<void> _tail = Future<void>.value();
 
   static List<String> pendingKeys(Box preferences) => [
     if (preferences.get(pendingReviewKey) is Map) pendingReviewKey,
-    ...preferences.keys.whereType<String>().where((key) => key.startsWith(reviewPrefix)),
+    ...preferences.keys.whereType<String>().where((key) {
+      if (!key.startsWith(reviewPrefix)) return false;
+      final row = preferences.get(key);
+      return row is Map && row['text'] is String &&
+          !_alreadyWritten(key.substring(reviewPrefix.length));
+    }),
   ];
+
+  static bool _alreadyWritten(String id) {
+    if (!Hive.isBoxOpen('expenses')) return false;
+    final entries = Hive.box<Expense>('expenses');
+    return entries.containsKey(id) ||
+        (entries.containsKey('${id}_out') && entries.containsKey('${id}_in'));
+  }
+
+  static Future<T> _serialize<T>(Future<T> Function() action) {
+    final operation = _tail.then((_) => action());
+    _tail = operation.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+    return operation;
+  }
+
+  static Future<void> finishReview(String key, {required bool dismissed}) =>
+      _serialize(() async {
+        final preferences = Hive.box('preferences');
+        if (key == pendingReviewKey) {
+          await preferences.delete(key);
+        } else if (key.startsWith(reviewPrefix)) {
+          await preferences.put(key, {'state': dismissed ? 'dismissed' : 'saved'});
+        }
+      });
 
   Future<NotificationEntryResult> process({
     required String input,
     required int notificationId,
     String? eventId,
-  }) {
-    final operation = _tail.then((_) => _process(input, eventId));
-    _tail = operation.then<void>((_) {}, onError: (Object _, StackTrace __) {});
-    return operation;
-  }
+  }) => _serialize(() {
+    final text = input.trim();
+    final id = eventId == null
+        ? const Uuid().v4()
+        : const Uuid().v5(Uuid.NAMESPACE_URL, 'likhlo/quick-entry/$eventId/$text');
+    return _process(text, id);
+  });
 
-  Future<NotificationEntryResult> _process(String input, String? eventId) async {
-    final normalizedInput = input.trim();
+  Future<void> recover() => _serialize(() async {
+    final preferences = Hive.box('preferences');
+    for (final key in preferences.keys.whereType<String>().toList()) {
+      if (!key.startsWith(reviewPrefix)) continue;
+      final row = preferences.get(key);
+      if (row is! Map || row['text'] is! String) continue;
+      final id = key.substring(reviewPrefix.length);
+      if (_alreadyWritten(id)) {
+        await preferences.put(key, {'state': 'saved'});
+      } else if (row['state'] == 'received') {
+        await _process(row['text'] as String, id);
+      }
+    }
+  });
+
+  Future<NotificationEntryResult> _process(String normalizedInput, String id) async {
     if (normalizedInput.isEmpty) {
       return const NotificationEntryResult(
         NotificationEntryDisposition.failed,
@@ -56,16 +101,27 @@ class NotificationEntryService {
     try {
       await _openStorage();
       final preferences = Hive.box('preferences');
-      final id = eventId == null
-          ? const Uuid().v4()
-          : const Uuid().v5(Uuid.NAMESPACE_URL, 'likhlo/quick-entry/$eventId/$normalizedInput');
       final reviewKey = '$reviewPrefix$id';
-      if (Hive.box<Expense>('expenses').containsKey(id)) {
+      final stored = preferences.get(reviewKey) as Map?;
+      final state = stored?['state'];
+      if (_alreadyWritten(id) || state == 'saved' || state == 'dismissed') {
+        if (state != 'saved' && state != 'dismissed') {
+          await preferences.put(reviewKey, {'state': 'saved'});
+        }
         return const NotificationEntryResult(
           NotificationEntryDisposition.duplicate,
           'This notification entry was already handled.',
         );
       }
+      if (stored != null && (state == 'review' || state == null)) {
+        return const NotificationEntryResult(
+          NotificationEntryDisposition.review,
+          'Open Likhlo to review this command.',
+        );
+      }
+      final receivedAt = stored?['createdAt'] as String? ?? DateTime.now().toIso8601String();
+      final row = {'text': normalizedInput, 'createdAt': receivedAt, 'state': 'received'};
+      await preferences.put(reviewKey, row);
 
       final storedCategories = preferences.get('categories');
       final categories = storedCategories is Iterable
@@ -92,7 +148,7 @@ class NotificationEntryService {
         )),
       );
       if (plan.command is! AddSmartTransactionCommand) {
-        await _queueReview(preferences, reviewKey, normalizedInput);
+        await preferences.put(reviewKey, {...row, 'state': 'review'});
         return const NotificationEntryResult(
           NotificationEntryDisposition.review,
           'Open Likhlo to review this command.',
@@ -102,11 +158,14 @@ class NotificationEntryService {
       final parsed = plan.parsed;
       final wallets = Hive.box<Wallet>('wallets').values.toList();
       final movements = <String, double>{};
-      for (final entry in Hive.box<Expense>('expenses').values) {
-        if (entry.deletedAt != null) continue;
-        movements.update(entry.walletId,
-            (balance) => balance + (entry.type == 'income' ? entry.amount : -entry.amount),
-            ifAbsent: () => entry.type == 'income' ? entry.amount : -entry.amount);
+      final indexedBalance = foregroundBalance;
+      if (indexedBalance == null) {
+        for (final entry in Hive.box<Expense>('expenses').values) {
+          if (entry.deletedAt != null) continue;
+          final movement = entry.type == 'income' ? entry.amount : -entry.amount;
+          movements.update(entry.walletId, (balance) => balance + movement,
+              ifAbsent: () => movement);
+        }
       }
       final accounts = wallets
           .map(
@@ -114,7 +173,8 @@ class NotificationEntryService {
               id: wallet.id,
               name: wallet.name,
               type: wallet.walletType,
-              availableBalance: wallet.balance + (movements[wallet.id] ?? 0),
+              availableBalance: indexedBalance?.call(wallet.id) ??
+                  wallet.balance + (movements[wallet.id] ?? 0),
               isBackup: wallet.isBackup,
             ),
           )
@@ -144,7 +204,7 @@ class NotificationEntryService {
             hasResolvedWallet: walletId != null,
             semanticConfidence: confidence.score,
           )) {
-        await _queueReview(preferences, reviewKey, normalizedInput);
+        await preferences.put(reviewKey, {...row, 'state': 'review'});
         return const NotificationEntryResult(
           NotificationEntryDisposition.review,
           'Entry needs review before it can be saved.',
@@ -166,19 +226,19 @@ class NotificationEntryService {
         enableAudio: false,
       ).execute(CreateTransactionCommand(entry));
       if (!execution.succeeded) {
-        await _queueReview(preferences, reviewKey, normalizedInput);
+        await preferences.put(reviewKey, {...row, 'state': 'review'});
         return NotificationEntryResult(
           NotificationEntryDisposition.failed,
           execution.reason ?? 'The entry could not be saved.',
         );
       }
-      await preferences.delete(reviewKey);
+      await preferences.put(reviewKey, {'state': 'saved'});
       return NotificationEntryResult(
         NotificationEntryDisposition.saved,
         '${entry.title} — Rs. ${entry.amount.toStringAsFixed(0)} saved.',
       );
     } catch (error, stackTrace) {
-      debugPrint('Background notification entry failed: $error');
+      debugPrint('Background notification entry failed: ${error.runtimeType}');
       debugPrintStack(stackTrace: stackTrace);
       return const NotificationEntryResult(
         NotificationEntryDisposition.failed,
@@ -203,10 +263,7 @@ class NotificationEntryService {
     if (!Hive.isBoxOpen('wallets')) await Hive.openBox<Wallet>('wallets');
   }
 
-  Future<void> _queueReview(Box preferences, String key, String input) => preferences.put(
-        key,
-        {'text': input, 'createdAt': DateTime.now().toIso8601String()},
-      );
+
 }
 
 class _HeadlessTransactionStore implements TransactionStore {

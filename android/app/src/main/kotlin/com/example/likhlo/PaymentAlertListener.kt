@@ -13,7 +13,13 @@ import java.util.UUID
 class PaymentAlertListener : NotificationListenerService() {
     companion object {
         const val STORE = "likhlo_alert_inbox"
-        var changed: (() -> Unit)? = null
+    }
+
+    override fun onListenerConnected() {
+        val prefs = getSharedPreferences(STORE, Context.MODE_PRIVATE)
+        if (prefs.getBoolean("enabled", false) && prefs.all.keys.any { it.startsWith("event/") }) {
+            PaymentAlertEngine.notifyPending(this)
+        }
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
@@ -40,7 +46,8 @@ class PaymentAlertListener : NotificationListenerService() {
         val value = JSONObject().put("source", source).put("body", body)
             .put("channel", if (sbn.packageName == Telephony.Sms.getDefaultSmsPackage(this)) "SMS" else "JazzCash app")
             .put("at", sbn.postTime).toString()
-        prefs.edit().putString(key, value).apply()
-        changed?.invoke()
+        if (prefs.edit().putString(key, value).commit()) {
+            PaymentAlertEngine.notifyPending(this)
+        }
     }
 }

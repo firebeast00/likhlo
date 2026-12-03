@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import '../providers/wallet_provider.dart';
+import '../models/expense_model.dart';
 import '../services/payment_alert.dart';
 import '../services/gmail_payment_sync.dart';
 import '../services/payment_import.dart';
@@ -139,6 +140,9 @@ class _PaymentImportState extends ConsumerState<PaymentImportScreen> with Widget
             final a = PaymentAlert.fromMap(row);
             final selected = PaymentImport.wallet(a);
             final done=row['done']==true, transfer=a.kind.startsWith('transfer');
+            final candidates = done || row['conflict'] == true
+                ? const <Expense>[]
+                : PaymentImport.existingCandidates(a);
             final terms = [
               if(a.weeklyFee!=null) 'Rs ${(a.weeklyFee!/100).toStringAsFixed(2)} / week',
               if(a.due!=null) 'Due ${a.due!.toIso8601String().substring(0,10)}',
@@ -154,7 +158,13 @@ class _PaymentImportState extends ConsumerState<PaymentImportScreen> with Widget
               ],
               if(terms.isNotEmpty) Text(terms.join(' · ')),
               if(row['conflict']==true) Text(t('Conflicting reference. Check the original messages.','Reference mein farq hai. Asal paigham dekhein.'))
-              else if(done) Text(row['ledgerId']==null ? t('Dismissed','Hata diya') : t('Recorded','Darj hai'))
+              else if(done) ...[
+                Text(row['undone'] == true ? t('Undone', 'Wapas le liya') :
+                    row['ledgerId']==null ? t('Dismissed','Hata diya') : t('Recorded','Darj hai')),
+                if (row['autoSaved'] == true && row['undone'] != true)
+                  TextButton(onPressed: working ? null : () => _run(() => PaymentImport.undo(a, executor)),
+                    child: Text(t('Undo expense', 'Kharcha wapas lein'))),
+              ]
               else ...[
                 if(a.kind!='notice') DropdownButton<String>(isExpanded:true,
                   hint:Text(t('Choose your wallet','Apna wallet chunein')),
@@ -164,11 +174,20 @@ class _PaymentImportState extends ConsumerState<PaymentImportScreen> with Widget
                 if(transfer) Text(PaymentImport.matches(a).length==1 ?
                     t('Matching transfer found. Confirm both wallets belong to you.','Transfer match hua. Dono wallets apne honay ki tasdeeq karein.') :
                     t('Waiting for matching debit and credit.','Debit aur credit ke match ka intezar hai.')),
+                if (candidates.isNotEmpty) ...[
+                  Text(t('Did you already record this payment?', 'Kya yeh payment pehle darj ki thi?')),
+                  for (final entry in candidates)
+                    TextButton(
+                      onPressed: working ? null : () => _run(() => PaymentImport.linkExisting(a, entry.id)),
+                      child: Text(t('Link ${entry.title}', '${entry.title} se jorein')),
+                    ),
+                ],
                 if(a.kind=='notice') Text(t('Supporting debit advice.','Debit ki mazeed tafseel.'))
                 else if(a.kind!='review') TextButton(onPressed:working ? null : ()=>_run(()=>PaymentImport.post(row,executor)),
                   child:Text(transfer ? t('Confirm own transfer','Apna transfer darj karein') :
                     a.kind=='loan' ? t('Record borrowed money','Qarz darj karein') :
-                    a.kind=='credit' ? t('Confirm as income','Aamdani ki tasdeeq karein') : t('Save expense','Kharcha save karein'))),
+                    a.kind=='credit' ? t('Confirm as income','Aamdani ki tasdeeq karein') : candidates.isNotEmpty ? t('Save as a separate expense', 'Alag kharcha save karein')
+                        : t('Save expense','Kharcha save karein'))),
                 TextButton(onPressed:working ? null : ()=>PaymentImport.dismiss(a),
                   child:Text(t('Dismiss','Hata dein'))),
               ],

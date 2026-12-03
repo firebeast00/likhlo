@@ -26,7 +26,8 @@ class PaymentImport {
   static Future<void> _remember(PaymentAlert alert, String source, DateTime received) async {
     final key = '$prefix${alert.key}';
     final old = box.get(key) as Map?;
-    if (old != null && (old['amount'] != alert.paisa || old['kind'] != alert.kind)) {
+    if (old != null && (old['amount'] != alert.paisa || old['kind'] != alert.kind ||
+        (old['account'] != null && alert.account != null && old['account'] != alert.account))) {
       await box.put(key, {...old, 'conflict': true});
       return;
     }
@@ -71,7 +72,9 @@ class PaymentImport {
     final record = box.get('$prefix${alert.key}') as Map;
     if (box.get('payment_auto') == true && alert.kind == 'expense' &&
         alert.time != null && record['conflict'] != true && record['done'] != true) {
-      await _post(record, executor);
+      if (existingCandidates(alert).isEmpty) {
+        await _post(record, executor, automatic: true);
+      }
     }
   }
 
@@ -93,6 +96,47 @@ class PaymentImport {
   static String? wallet(PaymentAlert a) => box.get(walletKey(a)) as String?;
   static String idFor(String key) => const Uuid().v5(Uuid.NAMESPACE_URL,'likhlo/payment/$key');
 
+  /// Same-wallet candidates require user confirmation. An amount match
+  /// alone does not identify a payment, even within a short time window.
+  static List<Expense> existingCandidates(PaymentAlert alert) {
+    final walletId = wallet(alert);
+    final time = alert.time;
+    if (alert.kind != 'expense' || walletId == null || time == null) return [];
+    final linked = records.map((row) => row['ledgerId']).whereType<String>().toSet();
+    return Hive.box<Expense>('expenses').values.where((entry) =>
+        entry.deletedAt == null && entry.type == 'expense' && entry.category != 'Transfer' &&
+        entry.walletId == walletId && !linked.contains(entry.id) &&
+        entry.id != idFor(alert.key) && (entry.amount * 100).round() == alert.paisa &&
+        entry.date.difference(time).abs() <= const Duration(minutes: 10)).toList();
+  }
+
+  static Future<String?> linkExisting(PaymentAlert alert, String entryId) => _serial(() async {
+    final key = '$prefix${alert.key}';
+    final row = box.get(key) as Map?;
+    if (row == null || row['done'] == true || row['conflict'] == true ||
+        !existingCandidates(PaymentAlert.fromMap(row)).any((entry) => entry.id == entryId)) {
+      return 'The entry changed. Check the payment again.';
+    }
+    await box.put(key, {...row, 'done': true, 'ledgerId': entryId});
+    return null;
+  });
+
+  static Future<String?> undo(PaymentAlert alert, TransactionExecutor executor) => _serial(() async {
+    final key = '$prefix${alert.key}';
+    final row = box.get(key) as Map?;
+    final id = row?['ledgerId'];
+    if (row == null || id is! String || row['autoSaved'] != true || row['undone'] == true) {
+      return 'There is no automatic expense to undo.';
+    }
+    final entry = Hive.box<Expense>('expenses').get(id);
+    if (entry != null && entry.deletedAt == null) {
+      final result = await executor.execute(DeleteTransactionCommand(id));
+      if (!result.succeeded) return result.reason ?? 'The expense could not be undone.';
+    }
+    await box.put(key, {...row, 'undone': true});
+    return null;
+  });
+
   /// Attach reviewed receipt details only with an exact provider reference,
   /// mapped wallet and amount. Never infer identity from the total alone.
   static Future<bool> attachReceipt({
@@ -102,6 +146,11 @@ class PaymentImport {
     required List<Map<String, dynamic>> items,
   }) => _serial(() async {
     if (!Hive.isBoxOpen('preferences') || !Hive.isBoxOpen('expenses')) return false;
+    final itemTotal = items.fold<int>(0, (total, item) {
+      final amount = item['amount'];
+      return amount is num && amount.isFinite ? total + (amount * 100).round() : total;
+    });
+    if (items.isEmpty || (itemTotal - paisa).abs() > 1) return false;
     final refs = RegExp(r'\bTID\s*:\s*(\d{5,20})\b', caseSensitive:false)
         .allMatches(text).map((m) => m[1]!).toSet();
     if (refs.length != 1) return false;
@@ -123,7 +172,7 @@ class PaymentImport {
   static Future<String?> post(Map row, TransactionExecutor executor) => _serial(() =>
       _post(box.get('$prefix${row['provider']}/${row['ref']}') as Map, executor));
 
-  static Future<String?> _post(Map row, TransactionExecutor executor) async {
+  static Future<String?> _post(Map row, TransactionExecutor executor, {bool automatic = false}) async {
     if (row['done'] == true) return null;
     if (row['conflict'] == true) return 'The same reference has conflicting details.';
     var a = PaymentAlert.fromMap(row);
@@ -175,7 +224,7 @@ class PaymentImport {
     }
     final primary = box.get('$prefix${a.key}') as Map;
     await box.putAll({
-      '$prefix${a.key}': {...primary,'done':true,'ledgerId':ledgerId},
+      '$prefix${a.key}': {...primary,'done':true,'ledgerId':ledgerId,'autoSaved':automatic},
       if (pair != null) '$prefix${pair['provider']}/${pair['ref']}': {...pair,'done':true,'ledgerId':'${id}_in'},
     });
     return null;
