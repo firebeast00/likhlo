@@ -1,16 +1,6 @@
 part of '../../screens/home_screen.dart';
 
-class _HomeScreenState extends ConsumerState<HomeScreen> with SingleTickerProviderStateMixin, WidgetsBindingObserver {
-  Future<void> _importAlerts() async {
-    try {
-      if (mounted && Platform.isAndroid) await PaymentImport.drain(ref.read(transactionExecutorProvider));
-    } catch (e) { debugPrint("Payment inbox temporarily unavailable: ${e.runtimeType}"); }
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) unawaited(_importAlerts());
-  }
+class _HomeScreenState extends ConsumerState<HomeScreen> with SingleTickerProviderStateMixin {
   static const platform = MethodChannel('com.likhlo/quick_tile');
   static const _smartEntryDefaultAccountKey =
       'smart_entry_default_wallet_id';
@@ -125,15 +115,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with SingleTickerProvid
       ShortcutItem(type: 'action_voice_log', localizedTitle: AppStrings.current.text('voice_log_250101'), icon: 'ic_mic'),
       ShortcutItem(type: 'action_add_expense', localizedTitle: AppStrings.current.text('add_transaction_ea77fd'), icon: 'ic_add'),
     ]);
-    NotificationEntryService.foregroundStore =
-        () => ExpenseTransactionStore(ref.read(expenseProvider.notifier));
-    WidgetsBinding.instance.addObserver(this);
-    if (Platform.isAndroid) {
-      PaymentImport.channel.setMethodCallHandler((call) async {
-        if (call.method == 'changed') await _importAlerts();
-      });
-      unawaited(_importAlerts());
-    }
     _setupNativeQuickTile();
 
     NotificationService().onActionTriggered = _handleNotificationAction;
@@ -158,9 +139,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> with SingleTickerProvid
   void dispose() {
     VoiceDiagnosticsService.instance.finish(_voiceDiagnosticId, 'interrupted', reason: 'screen_disposed');
     _audioWarmupTimer?.cancel();
-    WidgetsBinding.instance.removeObserver(this);
-    if (Platform.isAndroid) PaymentImport.channel.setMethodCallHandler(null);
-    NotificationEntryService.foregroundStore = null;
     NotificationService().onActionTriggered = null;
     _voiceEntry.speech.cancel();
     _fabController.dispose();

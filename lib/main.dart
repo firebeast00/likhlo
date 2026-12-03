@@ -23,6 +23,9 @@ import './services/voice_diagnostics_service.dart';
 
 // Providers
 import 'providers/settings_provider.dart';
+import 'providers/expense_provider.dart';
+import 'services/serialized_expense_notifier.dart';
+import 'services/payment_import_host.dart';
 import 'widgets/app_lock_gate.dart';
 
 void main() async {
@@ -64,7 +67,10 @@ void main() async {
 
   runApp(
     ProviderScope(
-      child: LikhloApp(startupError: storageError?.toString()),
+      overrides: [expenseProvider.overrideWith((ref) => SerializedExpenseNotifier())],
+      child: storageError == null
+          ? const PaymentImportHost(child: LikhloApp())
+          : LikhloApp(startupError: storageError.toString()),
     ),
   );
 
